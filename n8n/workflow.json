@@ -1,0 +1,216 @@
+{
+  "id": "dutycloudIncident1",
+  "name": "DutyCloud: Alertmanager -> GitHub incident + auto-rollback",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "alertmanager",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Alertmanager Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "7d1c2f3a-0b6e-4c55-9a52-0d6a1b7e4a11"
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $input.first().json.body || $input.first().json;\nconst cs = $env.CODESPACE_NAME;\nconst host = (port) => (cs && cs !== 'localhost') ? `https://${cs}-${port}.app.github.dev` : `http://localhost:${port}`;\nconst out = [];\nfor (const a of (payload.alerts || [])) {\n  if (a.status && a.status !== 'firing') continue;\n  const l = a.labels || {};\n  const an = a.annotations || {};\n  const sev = l.severity || 'warning';\n  const svc = l.service || l.job || '-';\n  const title = `[${sev.toUpperCase()}] ${l.alertname}: ${an.summary || svc}`;\n  const body = [\n    '## Автоматичний інцидент (Alertmanager -> n8n)',\n    '',\n    `- **Алерт:** ${l.alertname}`,\n    `- **Серйозність:** ${sev}`,\n    `- **Сервіс:** ${svc}`,\n    `- **Початок:** ${a.startsAt}`,\n    '',\n    `**Опис:** ${an.description || an.summary || ''}`,\n    '',\n    '**Діагностика:**',\n    `- Дашборд: ${host(3001)}/d/dutycloud-obs`,\n    `- Трасування (Jaeger): ${host(16686)}`,\n    `- Алерти (Prometheus): ${host(9090)}/alerts`,\n    '',\n    '```json',\n    JSON.stringify(l, null, 2),\n    '```'\n  ].join('\\n');\n  out.push({ json: { title, body, labels: ['incident', `sev-${sev}`], alertname: l.alertname, service: svc } });\n}\nreturn out;"
+      },
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Format incident",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.github.com/repos/' + $env.GITHUB_REPOSITORY + '/issues' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.N8N_GITHUB_TOKEN }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: $json.title, body: $json.body, labels: $json.labels }) }}",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "name": "Create GitHub issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        560,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.alertname }}",
+              "value2": "HighLatencyP99"
+            }
+          ]
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "name": "Is latency alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        560,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://keycloak:8080/realms/dutycloud/protocol/openid-connect/token",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "grant_type",
+              "value": "password"
+            },
+            {
+              "name": "client_id",
+              "value": "dutycloud-test"
+            },
+            {
+              "name": "username",
+              "value": "admin"
+            },
+            {
+              "name": "password",
+              "value": "admin123"
+            },
+            {
+              "name": "scope",
+              "value": "openid schedule:read schedule:write"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "name": "Get Keycloak token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        820,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://schedule-service:5000/api/schedule/chaos",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $('Get Keycloak token').first().json.access_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"delay_ms\": 0, \"error_rate\": 0}",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "name": "Rollback: reset degradation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1080,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Alertmanager Webhook": {
+      "main": [
+        [
+          {
+            "node": "Format incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format incident": {
+      "main": [
+        [
+          {
+            "node": "Create GitHub issue",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Is latency alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is latency alert?": {
+      "main": [
+        [
+          {
+            "node": "Get Keycloak token",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Get Keycloak token": {
+      "main": [
+        [
+          {
+            "node": "Rollback: reset degradation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}

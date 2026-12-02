@@ -1,0 +1,86 @@
+groups:
+  - name: dutycloud-recording
+    rules:
+      - record: service:http_latency_p99_seconds:rate1m
+        expr: histogram_quantile(0.99, sum by (le, service) (rate(dutycloud_http_request_duration_seconds_bucket[1m])))
+  - name: dutycloud-availability
+    rules:
+      - alert: ServiceDown
+        expr: up{job=~"schedule-service|identity-service|notification-service|rabbitmq"} == 0
+        for: 30s
+        labels: {severity: critical, service: "{{ $labels.job }}"}
+        annotations:
+          summary: "Вузол {{ $labels.job }} ({{ $labels.instance }}) не відповідає на scrape"
+          description: "Prometheus не може зібрати метрики з {{ $labels.instance }} понад 30 с."
+      - alert: ScheduleServiceUnavailable
+        expr: (sum(up{job="schedule-service"}) or vector(0)) < 1
+        for: 30s
+        labels: {severity: critical, service: schedule-service}
+        annotations:
+          summary: "schedule-service (координатор) недоступний: жодної живої репліки"
+          description: "Жодна репліка schedule-service не віддає метрики понад 30 с."
+      - alert: NotificationServiceUnavailable
+        expr: (sum(up{job="notification-service"}) or vector(0)) < 1
+        for: 30s
+        labels: {severity: critical, service: notification-service}
+        annotations:
+          summary: "notification-service (консьюмер) недоступний: жодної живої репліки"
+          description: "Жодна репліка notification-service не віддає метрики понад 30 с."
+      - alert: IdentityServiceUnavailable
+        expr: (sum(up{job="identity-service"}) or vector(0)) < 1
+        for: 30s
+        labels: {severity: critical, service: identity-service}
+        annotations:
+          summary: "identity-service недоступний: жодної живої репліки"
+          description: "Жодна репліка identity-service не віддає метрики понад 30 с."
+  - name: dutycloud-performance
+    rules:
+      - alert: HighLatencyP99
+        expr: service:http_latency_p99_seconds:rate1m > 0.5
+        for: 30s
+        labels: {severity: critical, service: "{{ $labels.service }}"}
+        annotations:
+          summary: "p99 латентність {{ $labels.service }} перевищила 500 мс"
+          description: "p99 = {{ $value | humanizeDuration }} (поріг 0.5 с) протягом 30 с."
+      - alert: HighErrorRate
+        expr: |
+          sum by (service) (rate(dutycloud_http_requests_total{status=~"5.."}[1m]))
+            / sum by (service) (rate(dutycloud_http_requests_total[1m])) > 0.05
+        for: 1m
+        labels: {severity: warning, service: "{{ $labels.service }}"}
+        annotations:
+          summary: "Частка помилок 5xx у {{ $labels.service }} понад 5%"
+          description: "Error rate = {{ $value | humanizePercentage }}."
+      - alert: LatencyAnomaly
+        expr: |
+          service:http_latency_p99_seconds:rate1m
+            > (avg_over_time(service:http_latency_p99_seconds:rate1m[30m]) + 3 * stddev_over_time(service:http_latency_p99_seconds:rate1m[30m]))
+          and service:http_latency_p99_seconds:rate1m > 0.2
+        for: 1m
+        labels: {severity: warning, service: "{{ $labels.service }}"}
+        annotations:
+          summary: "Аномалія латентності {{ $labels.service }}: p99 вийшла за 3σ від базової лінії"
+          description: "AIOps: порівняння з середнім і стандартним відхиленням за 30 хв."
+  - name: dutycloud-replication
+    rules:
+      - alert: ReplicationLagHigh
+        expr: dutycloud_outbox_lag_seconds > 30
+        for: 30s
+        labels: {severity: critical, service: schedule-service}
+        annotations:
+          summary: "Replication lag: події outbox не доставляються понад 30 с"
+          description: "Найстаріше недоставлене повідомлення має вік {{ $value | humanizeDuration }} (поріг 30 с). Імовірно недоступний брокер."
+      - alert: QueueBacklog
+        expr: rabbitmq_queue_messages_ready > 20
+        for: 1m
+        labels: {severity: warning, service: notification-service}
+        annotations:
+          summary: "Черга RabbitMQ накопичує повідомлення: {{ $value }} необроблених"
+          description: "Консьюмери notification-service не встигають або недоступні."
+      - alert: QueueBacklogPredicted
+        expr: predict_linear(rabbitmq_queue_messages_ready[5m], 600) > 100 and rabbitmq_queue_messages_ready > 5
+        for: 1m
+        labels: {severity: warning, service: notification-service}
+        annotations:
+          summary: "Предиктивний алерт: за 10 хв у черзі очікується понад 100 повідомлень"
+          description: "AIOps: лінійний прогноз зростання черги (predict_linear)."
